@@ -2,10 +2,10 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-COPY mcp_server/requirements.txt ./requirements.txt
+COPY requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY mcp_server/ ./mcp_server/
+COPY . ./mcp_server/
 
 EXPOSE 8000
 
