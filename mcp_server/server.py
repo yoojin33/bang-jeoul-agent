@@ -210,7 +210,15 @@ def analyze_decision(
         "sensitivity_details": sensitivity_by_criterion,
     }
 
+import os
 
 if __name__ == "__main__":
-    # 로컬 테스트 시나리오 검증용 실행 블록 (MCP 클라이언트 연결 시 stdio로 동작)
-    mcp.run()
+    transport = os.getenv("MCP_TRANSPORT", "streamable-http")
+    if transport == "stdio":
+        mcp.run()
+    else:
+        mcp.run(
+            transport=transport,
+            host=os.getenv("MCP_HOST", "0.0.0.0"),
+            port=int(os.getenv("MCP_PORT", "8000")),
+        )
