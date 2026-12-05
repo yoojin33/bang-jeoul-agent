@@ -15,25 +15,54 @@ def _round1(x: float) -> float:
     return float(d) + 0.0  # -0.0 방지
 
 
+def _parse_json_if_str(value: Any) -> Any:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return value
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError:
+            return value
+    return value
+
+
+def _normalize_str_list(raw_list: list[str] | str, field_name: str) -> list[str]:
+    parsed = _parse_json_if_str(raw_list)
+    if not isinstance(parsed, list):
+        raise ValueError(f"{field_name}는 문자열 리스트여야 합니다.")
+    return [str(item).strip() for item in parsed]
+
+
+def _match_score_key(cand: str, parsed_scores: dict[str, Any]) -> Any:
+    if cand in parsed_scores:
+        return parsed_scores[cand]
+
+    cand_lower = cand.lower().strip()
+    for k, v in parsed_scores.items():
+        if str(k).lower().strip() == cand_lower:
+            return v
+
+    # 예: 후보명이 "방 A 학교 앞 원룸"이고 키가 "방 A"인 경우
+    for k, v in parsed_scores.items():
+        k_str = str(k).strip()
+        if k_str and (cand.startswith(k_str) or k_str.startswith(cand)):
+            return v
+
+    raise ValueError(f"후보 '{cand}'의 점수가 누락되었습니다.")
+
+
 def _normalize_scores(
     raw_scores: dict[str, list[float]] | str,
     candidates: list[str],
 ) -> dict[str, list[float]]:
-    if isinstance(raw_scores, str):
-        parsed = json.loads(raw_scores)
-    else:
-        parsed = raw_scores
-
+    parsed = _parse_json_if_str(raw_scores)
     if not isinstance(parsed, dict):
         raise ValueError("scores는 후보 이름을 키로 하는 객체(dict)여야 합니다.")
 
     normalized: dict[str, list[float]] = {}
     for cand in candidates:
-        if cand not in parsed:
-            raise ValueError(f"후보 '{cand}'의 점수가 누락되었습니다.")
-        vals = parsed[cand]
-        if isinstance(vals, str):
-            vals = json.loads(vals)
+        vals = _parse_json_if_str(_match_score_key(cand, parsed))
         if not isinstance(vals, list):
             raise ValueError(f"후보 '{cand}'의 점수는 숫자 리스트여야 합니다.")
         normalized[cand] = [float(v) for v in vals]
@@ -42,10 +71,7 @@ def _normalize_scores(
 
 
 def _normalize_weights(raw_weights: list[float] | str) -> list[float]:
-    if isinstance(raw_weights, str):
-        parsed = json.loads(raw_weights)
-    else:
-        parsed = raw_weights
+    parsed = _parse_json_if_str(raw_weights)
     if not isinstance(parsed, list):
         raise ValueError("weights는 숫자 리스트여야 합니다.")
     return [float(w) for w in parsed]
@@ -138,8 +164,8 @@ def _find_flip_point(
 
 @mcp.tool()
 def analyze_decision(
-    candidates: list[str],
-    criteria: list[str],
+    candidates: list[str] | str,
+    criteria: list[str] | str,
     scores: dict[str, list[float]] | str,
     weights: list[float] | str,
 ) -> dict[str, Any]:
@@ -152,17 +178,19 @@ def analyze_decision(
         scores: 후보별 기준 점수 딕셔너리 (각 점수는 0~10 사이, 높을수록 좋음)
         weights: 기준별 중요도(가중치) 리스트 (합이 100이 아니면 자동으로 100으로 환산)
     """
+    norm_candidates = _normalize_str_list(candidates, "candidates")
+    norm_criteria = _normalize_str_list(criteria, "criteria")
     norm_weights_input = _normalize_weights(weights)
-    norm_scores = _normalize_scores(scores, candidates)
+    norm_scores = _normalize_scores(scores, norm_candidates)
 
-    if not (2 <= len(candidates) <= 5):
+    if not (2 <= len(norm_candidates) <= 5):
         raise ValueError("후보는 2~5개여야 합니다.")
-    if not (2 <= len(criteria) <= 7):
+    if not (2 <= len(norm_criteria) <= 7):
         raise ValueError("기준은 2~7개여야 합니다.")
-    if len(criteria) != len(norm_weights_input):
+    if len(norm_criteria) != len(norm_weights_input):
         raise ValueError("기준(criteria) 개수와 가중치(weights) 개수가 일치해야 합니다.")
-    for cand in candidates:
-        if cand not in norm_scores or len(norm_scores[cand]) != len(criteria):
+    for cand in norm_candidates:
+        if cand not in norm_scores or len(norm_scores[cand]) != len(norm_criteria):
             raise ValueError(f"후보 '{cand}'의 점수 개수가 기준 개수와 일치하지 않습니다.")
         for s in norm_scores[cand]:
             if not (0 <= s <= 10):
@@ -179,16 +207,16 @@ def analyze_decision(
         norm_weights = [(w / weight_sum) * 100.0 for w in norm_weights_input]
         normalization_notice = (
             f"입력하신 가중치의 합이 {weight_sum:g}이므로, 총합 100 기준으로 환산하여 계산했습니다 "
-            f"({', '.join(f'{c}: {nw:.1f}%' for c, nw in zip(criteria, norm_weights))})."
+            f"({', '.join(f'{c}: {nw:.1f}%' for c, nw in zip(norm_criteria, norm_weights))})."
         )
     else:
         norm_weights = [float(w) for w in norm_weights_input]
         normalization_notice = None
 
-    raw_totals = _compute_weighted_scores(candidates, norm_scores, norm_weights)
+    raw_totals = _compute_weighted_scores(norm_candidates, norm_scores, norm_weights)
     sorted_candidates = sorted(
-        candidates,
-        key=lambda c: (-round(raw_totals[c], 6), candidates.index(c)),
+        norm_candidates,
+        key=lambda c: (-round(raw_totals[c], 6), norm_candidates.index(c)),
     )
 
     ranking = []
@@ -205,11 +233,11 @@ def analyze_decision(
     min_abs_delta = None
     most_sensitive_criterion = None
 
-    for k, crit_name in enumerate(criteria):
+    for k, crit_name in enumerate(norm_criteria):
         flip_info = _find_flip_point(
             k=k,
             winner=winner,
-            candidates=candidates,
+            candidates=norm_candidates,
             scores=norm_scores,
             weights=norm_weights,
             base_totals=raw_totals,
@@ -237,7 +265,7 @@ def analyze_decision(
     return {
         "normalized": is_normalized,
         "normalization_notice": normalization_notice,
-        "applied_weights": {c: round(nw, 1) for c, nw in zip(criteria, norm_weights)},
+        "applied_weights": {c: round(nw, 1) for c, nw in zip(norm_criteria, norm_weights)},
         "ranking": ranking,
         "winner": winner,
         "stability_label": stability_label,
