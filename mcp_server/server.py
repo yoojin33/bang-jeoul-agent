@@ -1,6 +1,8 @@
 from decimal import ROUND_HALF_UP, Decimal
+import json
 from typing import Any
 from mcp.server.mcpserver import MCPServer
+import streamlit
 
 mcp = MCPServer("bang-jeoul-mcp")
 
@@ -98,12 +100,48 @@ def _find_flip_point(
     }
 
 
+def _normalize_scores(
+    raw_scores: dict[str, list[float]] | str,
+    candidates: list[str],
+) -> dict[str, list[float]]:
+    if isinstance(raw_scores, str):
+        parsed = streamlit.json.loads(raw_scores)
+    else:
+        parsed = raw_scores
+
+    if not isinstance(parsed, dict):
+        raise ValueError("scores는 후보 이름을 키로 하는 객체(dict)여야 합니다.")
+
+    normalized: dict[str, list[float]] = {}
+    for cand in candidates:
+        if cand not in parsed:
+            raise ValueError(f"후보 '{cand}'의 점수가 누락되었습니다.")
+        vals = parsed[cand]
+        if isinstance(vals, str):
+            vals = streamlit.json.loads(vals)
+        if not isinstance(vals, list):
+            raise ValueError(f"후보 '{cand}'의 점수는 숫자 리스트여야 합니다.")
+        normalized[cand] = [float(v) for v in vals]
+
+    return normalized
+
+
+def _normalize_weights(raw_weights: list[float] | str) -> list[float]:
+    if isinstance(raw_weights, str):
+        parsed = streamlit.json.loads(raw_weights)
+    else:
+        parsed = raw_weights
+    if not isinstance(parsed, list):
+        raise ValueError("weights는 숫자 리스트여야 합니다.")
+    return [float(w) for w in parsed]
+
+
 @mcp.tool()
 def analyze_decision(
     candidates: list[str],
     criteria: list[str],
-    scores: dict[str, list[float]],
-    weights: list[float],
+    scores: dict[str, list[float]] | str,
+    weights: list[float] | str,
 ) -> dict[str, Any]:
     """
     자취방 후보들의 가중합 총점·순위를 계산하고, 기준별 가중치 변화에 따른 1위 역전 민감도 및 안정성 라벨을 반환합니다.
@@ -114,6 +152,9 @@ def analyze_decision(
         scores: 후보별 기준 점수 딕셔너리 (각 점수는 0~10 사이, 높을수록 좋음)
         weights: 기준별 중요도(가중치) 리스트 (합이 100이 아니면 자동으로 100으로 환산)
     """
+    weights = _normalize_weights(weights)
+    scores = _normalize_scores(scores, candidates)
+
     # 1. 입력 유효성 검증
     if not (2 <= len(candidates) <= 5):
         raise ValueError("후보는 2~5개여야 합니다.")
