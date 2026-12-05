@@ -1,5 +1,7 @@
 FROM python:3.11-slim
 
+ENV FASTMCP_HOST=0.0.0.0
+
 WORKDIR /app
 
 COPY requirements.txt ./requirements.txt

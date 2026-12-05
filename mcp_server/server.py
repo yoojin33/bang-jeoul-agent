@@ -210,18 +210,15 @@ def analyze_decision(
         "sensitivity_details": sensitivity_by_criterion,
     }
 
-import inspect
 import os
+import uvicorn
 
 if __name__ == "__main__":
     transport = os.getenv("MCP_TRANSPORT", "streamable-http")
     if transport == "stdio":
         mcp.run()
     else:
-        kwargs: dict[str, object] = {"transport": transport}
-        sig = inspect.signature(mcp.run).parameters
-        if "host" in sig:
-            kwargs["host"] = os.getenv("MCP_HOST", "0.0.0.0")
-        if "port" in sig:
-            kwargs["port"] = int(os.getenv("MCP_PORT", "8000"))
-        mcp.run(**kwargs)
+        host = os.getenv("MCP_HOST", "0.0.0.0")
+        port = int(os.getenv("MCP_PORT", "8000"))
+        app = mcp.streamable_http_app()
+        uvicorn.run(app, host=host, port=port)
