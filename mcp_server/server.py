@@ -1,10 +1,55 @@
 from decimal import ROUND_HALF_UP, Decimal
 import json
+import os
 from typing import Any
+
 from mcp.server.mcpserver import MCPServer
-import streamlit
+import uvicorn
 
 mcp = MCPServer("bang-jeoul-mcp")
+
+
+def _round1(x: float) -> float:
+    """소수점 첫째 자리 반올림(0.05 -> 0.1, 22.05 -> 22.1). 부동소수점 오차를 먼저 걷어 낸다."""
+    d = Decimal(repr(round(float(x), 9))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return float(d) + 0.0  # -0.0 방지
+
+
+def _normalize_scores(
+    raw_scores: dict[str, list[float]] | str,
+    candidates: list[str],
+) -> dict[str, list[float]]:
+    if isinstance(raw_scores, str):
+        parsed = json.loads(raw_scores)
+    else:
+        parsed = raw_scores
+
+    if not isinstance(parsed, dict):
+        raise ValueError("scores는 후보 이름을 키로 하는 객체(dict)여야 합니다.")
+
+    normalized: dict[str, list[float]] = {}
+    for cand in candidates:
+        if cand not in parsed:
+            raise ValueError(f"후보 '{cand}'의 점수가 누락되었습니다.")
+        vals = parsed[cand]
+        if isinstance(vals, str):
+            vals = json.loads(vals)
+        if not isinstance(vals, list):
+            raise ValueError(f"후보 '{cand}'의 점수는 숫자 리스트여야 합니다.")
+        normalized[cand] = [float(v) for v in vals]
+
+    return normalized
+
+
+def _normalize_weights(raw_weights: list[float] | str) -> list[float]:
+    if isinstance(raw_weights, str):
+        parsed = json.loads(raw_weights)
+    else:
+        parsed = raw_weights
+    if not isinstance(parsed, list):
+        raise ValueError("weights는 숫자 리스트여야 합니다.")
+    return [float(w) for w in parsed]
+
 
 def _compute_weighted_scores(
     candidates: list[str],
@@ -12,18 +57,12 @@ def _compute_weighted_scores(
     weights: list[float],
 ) -> dict[str, float]:
     """가중합 총점(0~10 스케일) 계산"""
-    totals = {}
+    totals: dict[str, float] = {}
     for cand in candidates:
         cand_scores = scores[cand]
         total = sum(s * (w / 100.0) for s, w in zip(cand_scores, weights))
         totals[cand] = total
     return totals
-
-
-def _round1(x: float) -> float:
-    """소수점 첫째 자리 반올림(0.05 -> 0.1, 22.05 -> 22.1). 부동소수점 오차를 먼저 걷어 낸다."""
-    d = Decimal(repr(round(float(x), 9))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
-    return float(d) + 0.0  # -0.0 방지
 
 
 def _find_flip_point(
@@ -37,13 +76,10 @@ def _find_flip_point(
     """
     k번째 기준의 가중치를 delta(%p)만큼 바꾸고 나머지 기준은 기존 비율대로 줄이거나 늘려 합 100을 유지할 때,
     1위(winner)가 다른 후보에게 역전되는 가장 작은 |delta|를 구한다.
-    총점은 delta에 대해 직선이므로 동점이 되는 지점을 닫힌 식으로 구한다.
-    가중치가 0% 또는 100%가 되는 끝에서야 동점이 되는 경우는 역전이 아니므로 제외한다(0% < 새 가중치 < 100%).
     """
     w_k = weights[k]
     tot_win = base_totals[winner]
 
-    # 현재 1위와 동점인 다른 후보가 이미 존재하는 경우
     for other in candidates:
         if other != winner and abs(base_totals[other] - tot_win) < 1e-9:
             return {
@@ -62,7 +98,7 @@ def _find_flip_point(
         "description": "뒤집히지 않음 (0~100% 범위 내 1위 유지)",
     }
     if w_k >= 100.0 - 1e-9:
-        return no_flip  # 이 기준이 100%면 다른 기준이 재배분될 비중이 없다
+        return no_flip
 
     def rest_sum(cand: str) -> float:
         return sum(weights[j] * scores[cand][j] for j in range(len(weights)) if j != k)
@@ -71,14 +107,14 @@ def _find_flip_point(
     for other in candidates:
         if other == winner:
             continue
-        # (1위 - 도전자) 총점 차이 D(delta) = diff0 + slope * delta
         diff0 = tot_win - base_totals[other]
-        slope = ((scores[winner][k] - scores[other][k]) / 100.0
-                 - (rest_sum(winner) - rest_sum(other)) / (100.0 * (100.0 - w_k)))
+        slope = (
+            (scores[winner][k] - scores[other][k]) / 100.0
+            - (rest_sum(winner) - rest_sum(other)) / (100.0 * (100.0 - w_k))
+        )
         if abs(slope) < 1e-12:
             continue
         delta = -diff0 / slope
-        # 새 가중치가 0%~100% '사이'일 때만 유효한 역전 (끝에서의 동점은 제외)
         if not (-w_k + 1e-6 < delta < 100.0 - w_k - 1e-6):
             continue
         if best is None or abs(delta) < best[0]:
@@ -100,42 +136,6 @@ def _find_flip_point(
     }
 
 
-def _normalize_scores(
-    raw_scores: dict[str, list[float]] | str,
-    candidates: list[str],
-) -> dict[str, list[float]]:
-    if isinstance(raw_scores, str):
-        parsed = streamlit.json.loads(raw_scores)
-    else:
-        parsed = raw_scores
-
-    if not isinstance(parsed, dict):
-        raise ValueError("scores는 후보 이름을 키로 하는 객체(dict)여야 합니다.")
-
-    normalized: dict[str, list[float]] = {}
-    for cand in candidates:
-        if cand not in parsed:
-            raise ValueError(f"후보 '{cand}'의 점수가 누락되었습니다.")
-        vals = parsed[cand]
-        if isinstance(vals, str):
-            vals = streamlit.json.loads(vals)
-        if not isinstance(vals, list):
-            raise ValueError(f"후보 '{cand}'의 점수는 숫자 리스트여야 합니다.")
-        normalized[cand] = [float(v) for v in vals]
-
-    return normalized
-
-
-def _normalize_weights(raw_weights: list[float] | str) -> list[float]:
-    if isinstance(raw_weights, str):
-        parsed = streamlit.json.loads(raw_weights)
-    else:
-        parsed = raw_weights
-    if not isinstance(parsed, list):
-        raise ValueError("weights는 숫자 리스트여야 합니다.")
-    return [float(w) for w in parsed]
-
-
 @mcp.tool()
 def analyze_decision(
     candidates: list[str],
@@ -152,43 +152,40 @@ def analyze_decision(
         scores: 후보별 기준 점수 딕셔너리 (각 점수는 0~10 사이, 높을수록 좋음)
         weights: 기준별 중요도(가중치) 리스트 (합이 100이 아니면 자동으로 100으로 환산)
     """
-    weights = _normalize_weights(weights)
-    scores = _normalize_scores(scores, candidates)
+    norm_weights_input = _normalize_weights(weights)
+    norm_scores = _normalize_scores(scores, candidates)
 
-    # 1. 입력 유효성 검증
     if not (2 <= len(candidates) <= 5):
         raise ValueError("후보는 2~5개여야 합니다.")
     if not (2 <= len(criteria) <= 7):
         raise ValueError("기준은 2~7개여야 합니다.")
-    if len(criteria) != len(weights):
+    if len(criteria) != len(norm_weights_input):
         raise ValueError("기준(criteria) 개수와 가중치(weights) 개수가 일치해야 합니다.")
     for cand in candidates:
-        if cand not in scores or len(scores[cand]) != len(criteria):
+        if cand not in norm_scores or len(norm_scores[cand]) != len(criteria):
             raise ValueError(f"후보 '{cand}'의 점수 개수가 기준 개수와 일치하지 않습니다.")
-        for s in scores[cand]:
+        for s in norm_scores[cand]:
             if not (0 <= s <= 10):
                 raise ValueError(f"점수는 0~10 사이여야 합니다. (입력값: {s})")
-    if any(w < 0 for w in weights):
+    if any(w < 0 for w in norm_weights_input):
         raise ValueError("가중치는 0 이상이어야 합니다.")
 
-    weight_sum = sum(weights)
+    weight_sum = sum(norm_weights_input)
     if weight_sum <= 0:
         raise ValueError("가중치의 총합은 0보다 커야 합니다.")
 
-    # 2. 가중치 합 100 환산 처리
     is_normalized = abs(weight_sum - 100.0) > 1e-6
     if is_normalized:
-        norm_weights = [(w / weight_sum) * 100.0 for w in weights]
+        norm_weights = [(w / weight_sum) * 100.0 for w in norm_weights_input]
         normalization_notice = (
             f"입력하신 가중치의 합이 {weight_sum:g}이므로, 총합 100 기준으로 환산하여 계산했습니다 "
             f"({', '.join(f'{c}: {nw:.1f}%' for c, nw in zip(criteria, norm_weights))})."
         )
     else:
-        norm_weights = [float(w) for w in weights]
+        norm_weights = [float(w) for w in norm_weights_input]
         normalization_notice = None
 
-    # 3. 총점 및 순위 계산 (동점 시 입력 순서 유지)
-    raw_totals = _compute_weighted_scores(candidates, scores, norm_weights)
+    raw_totals = _compute_weighted_scores(candidates, norm_scores, norm_weights)
     sorted_candidates = sorted(
         candidates,
         key=lambda c: (-round(raw_totals[c], 6), candidates.index(c)),
@@ -204,7 +201,6 @@ def analyze_decision(
 
     winner = sorted_candidates[0]
 
-    # 4. 기준별 1위 뒤집힘 지점(민감도) 계산
     sensitivity_by_criterion = []
     min_abs_delta = None
     most_sensitive_criterion = None
@@ -214,7 +210,7 @@ def analyze_decision(
             k=k,
             winner=winner,
             candidates=candidates,
-            scores=scores,
+            scores=norm_scores,
             weights=norm_weights,
             base_totals=raw_totals,
         )
@@ -231,7 +227,6 @@ def analyze_decision(
                 min_abs_delta = abs_d
                 most_sensitive_criterion = entry
 
-    # 5. 안정성 라벨 판정 (5%p 미만: 아슬아슬 / 5~10%p: 보통 / 10%p 이상 또는 미역전: 안정적)
     if min_abs_delta is None or min_abs_delta >= 10.0:
         stability_label = "안정적"
     elif min_abs_delta >= 5.0:
@@ -251,8 +246,6 @@ def analyze_decision(
         "sensitivity_details": sensitivity_by_criterion,
     }
 
-import os
-import uvicorn
 
 if __name__ == "__main__":
     transport = os.getenv("MCP_TRANSPORT", "streamable-http")
