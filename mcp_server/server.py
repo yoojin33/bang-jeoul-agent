@@ -167,11 +167,15 @@ def ping(msg: str = "ok") -> str:
     return f"pong:{msg}"
 @mcp.tool()
 def analyze_decision(
-    candidates: list[str] | str,
-    criteria: list[str] | str,
-    scores: dict[str, list[float]] | str,
-    weights: list[float] | str,
+    candidates: str,
+    criteria: str,
+    scores: str,
+    weights: str,
 ) -> dict[str, Any]:
+    parsed_candidates = _parse_json_if_str(candidates)
+    parsed_criteria = _parse_json_if_str(criteria)
+    parsed_scores = _parse_json_if_str(scores)
+    parsed_weights = _parse_json_if_str(weights)
     """
     자취방 후보들의 가중합 총점·순위를 계산하고, 기준별 가중치 변화에 따른 1위 역전 민감도 및 안정성 라벨을 반환합니다.
 
@@ -181,10 +185,10 @@ def analyze_decision(
         scores: 후보별 기준 점수 딕셔너리 (각 점수는 0~10 사이, 높을수록 좋음)
         weights: 기준별 중요도(가중치) 리스트 (합이 100이 아니면 자동으로 100으로 환산)
     """
-    norm_candidates = _normalize_str_list(candidates, "candidates")
-    norm_criteria = _normalize_str_list(criteria, "criteria")
-    norm_weights_input = _normalize_weights(weights)
-    norm_scores = _normalize_scores(scores, norm_candidates)
+    norm_candidates = _normalize_str_list(parsed_candidates, "candidates")
+    norm_criteria = _normalize_str_list(parsed_criteria, "criteria")
+    norm_weights_input = _normalize_weights(parsed_weights)
+    norm_scores = _normalize_scores(parsed_scores, norm_candidates)
 
     if not (2 <= len(norm_candidates) <= 5):
         raise ValueError("후보는 2~5개여야 합니다.")
