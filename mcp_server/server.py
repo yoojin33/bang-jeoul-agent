@@ -163,6 +163,8 @@ def _find_flip_point(
 
 
 @mcp.tool()
+def ping(msg: str = "ok") -> str:
+    return f"pong:{msg}"
 def analyze_decision(
     candidates: list[str] | str,
     criteria: list[str] | str,
