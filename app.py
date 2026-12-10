@@ -317,17 +317,26 @@ def parse_draft_from_text(text: str) -> dict:
             item,
         ).strip()
         cand = re.sub(
-            r"(?:고민\s*중(?:이야|예요|이에요|이다)?|비교\s*중(?:이야|예요|이에요|이다)?|이야|야|예요|에요|입니다|다|있어|있는데|중)$",
+            r"\s*(?:중에서|중에|중\s*(?:이야|예요|이에요|이다)?|놓고|고민|비교).*$",
+            "",
+            cand,
+        )
+        cand = re.sub(
+            r"\s*(?:세|두|네|다섯|몇)?\s*곳\s*$",
+            "",
+            cand,
+        )
+        cand = re.sub(
+            r"(?:이야|야|예요|에요|입니다|다|있어|있는데)$",
             "",
             cand,
         ).strip(" .")
-
         if 1 < len(cand) <= 20 and not any(
             k in cand for k in ["중요해", "중요하", "신경 쓰", "따져", "고려", "고민 중", "비교 중"]
         ):
             if cand not in candidates:
                 candidates.append(cand)
-
+                
     count_match = re.search(r"([2-5])\s*곳", cleaned)
     if count_match:
         explicit_cnt = int(count_match.group(1))
